@@ -1,0 +1,53 @@
+name: Update signatures
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sigs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch ClamAV databases
+        run: |
+          pip install cvdupdate
+          cvd config set --dbdir ./db
+          cvd update
+          ls -la db
+      - name: Extract hash signatures
+        run: |
+          cat > extract.py <<'PY'
+          import os, tarfile, gzip
+          def extract(src, dst):
+              n = 0
+              with open(src, "rb") as f:
+                  f.seek(512)
+                  with tarfile.open(fileobj=f, mode="r|gz") as t, gzip.open(dst, "wt") as out:
+                      for m in t:
+                          if m.name.endswith((".hdb", ".hsb")):
+                              for raw in t.extractfile(m):
+                                  p = raw.decode("latin-1").strip().split(":")
+                                  if len(p) >= 3 and len(p[0]) in (32, 64):
+                                      out.write(p[0].lower() + " " + p[2] + "\n")
+                                      n += 1
+              print(src, n)
+          def pick(base):
+              for ext in ("cvd", "cld"):
+                  q = "db/%s.%s" % (base, ext)
+                  if os.path.exists(q):
+                      return q
+              raise SystemExit("missing " + base)
+          extract(pick("main"), "sig_main.txt.gz")
+          extract(pick("daily"), "sig_daily.txt.gz")
+          PY
+          python extract.py
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view sigs --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create sigs --repo "$GITHUB_REPOSITORY" --title "Signatures" --notes "Auto-generated ClamAV hash signatures"
+          gh release upload sigs sig_main.txt.gz sig_daily.txt.gz --repo "$GITHUB_REPOSITORY" --clobber
