@@ -55,8 +55,7 @@ jobs:
           key = os.environ.get("ABUSECH_KEY", "")
           repo = os.environ.get("GITHUB_REPOSITORY", "")
           if not key:
-              print("No ABUSECH_KEY secret, skipping feeds")
-              sys.exit(0)
+              print("No ABUSECH_KEY secret: abuse.ch feeds skipped, phishing feed still runs")
           lines = {}
           try:
               subprocess.run(["gh", "release", "download", "sigs", "--repo", repo,
@@ -72,20 +71,24 @@ jobs:
               req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode(),
                                            headers={"Auth-Key": key})
               return json.load(urllib.request.urlopen(req, timeout=60))
-          try:
-              j = post("https://mb-api.abuse.ch/api/v1/",
-                       {"query": "get_file_type", "file_type": "apk", "limit": "1000"})
-              for e in j.get("data", []):
-                  h = (e.get("sha256_hash") or "").lower()
-                  if len(h) == 64:
-                      lines.pop(h, None)
-                      lines[h] = (e.get("signature") or "Android.Malware").replace(" ", "_")
-          except Exception as e:
-              print("bazaar failed:", e)
-          items = list(lines.items())[-150000:]
-          with gzip.open("sig_bazaar.txt.gz", "wt") as o:
-              for h, n in items:
-                  o.write(h + " " + n + "\n")
+          for ftype, lim in (("apk", 1000), ("elf", 300), ("exe", 500), ("dll", 300), ("zip", 400), ("rar", 200),
+                             ("7z", 200), ("doc", 200), ("xls", 200), ("pdf", 150), ("js", 150), ("sh", 150),
+                             ("msi", 100), ("iso", 100), ("lnk", 100)):
+              try:
+                  j = post("https://mb-api.abuse.ch/api/v1/",
+                           {"query": "get_file_type", "file_type": ftype, "limit": str(lim)})
+                  for e in j.get("data", []):
+                      h = (e.get("sha256_hash") or "").lower()
+                      if len(h) == 64:
+                          lines.pop(h, None)
+                          lines[h] = (e.get("signature") or "Malware." + ftype).replace(" ", "_")
+              except Exception as e:
+                  print("bazaar", ftype, "failed:", e)
+          items = list(lines.items())[-250000:]
+          if items:
+              with gzip.open("sig_bazaar.txt.gz", "wt") as o:
+                  for h, n in items:
+                      o.write(h + " " + n + "\n")
           print("bazaar hashes:", len(items))
           SKIP = ("github.com", "githubusercontent.com", "google.com", "googleusercontent.com", "googleapis.com",
                   "dropbox.com", "discord.com", "discordapp.com", "discordapp.net", "telegram.org", "t.me",
@@ -110,6 +113,19 @@ jobs:
               print("urlhaus hosts:", len(hosts))
           except Exception as e:
               print("urlhaus failed:", e)
+          try:
+              req = urllib.request.Request("https://openphish.com/feed.txt", headers={"User-Agent": "ClamGuard-feed/1.0"})
+              txt = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", "ignore")
+              ph = set()
+              for l in txt.splitlines():
+                  h = urllib.parse.urlparse(l.strip()).hostname
+                  if h and not any(h == s or h.endswith("." + s) for s in SKIP):
+                      ph.add(h.lower())
+              with gzip.open("hosts_phish.txt.gz", "wt") as o:
+                  o.write("\n".join(sorted(ph)) + "\n")
+              print("phishing hosts:", len(ph))
+          except Exception as e:
+              print("openphish failed:", e)
           PY
           python feeds.py
       - name: Publish
@@ -118,7 +134,7 @@ jobs:
         run: |
           gh release view sigs --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create sigs --repo "$GITHUB_REPOSITORY" --title "Signatures" --notes "Auto-generated hash signatures and blocklists"
           files=""
-          for f in sig_main.txt.gz sig_daily.txt.gz sig_bazaar.txt.gz hosts_urlhaus.txt.gz; do
+          for f in sig_main.txt.gz sig_daily.txt.gz sig_bazaar.txt.gz hosts_urlhaus.txt.gz hosts_phish.txt.gz; do
             if [ -f "$f" ]; then files="$files $f"; fi
           done
           gh release upload sigs $files --repo "$GITHUB_REPOSITORY" --clobber
