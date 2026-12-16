@@ -9,6 +9,7 @@ jobs:
   sigs:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -126,6 +127,65 @@ jobs:
               print("phishing hosts:", len(ph))
           except Exception as e:
               print("openphish failed:", e)
+          # --- ThreatFox: recent malware command-and-control hosts (needs the abuse.ch key)
+          c2 = set()
+          try:
+              subprocess.run(["gh", "release", "download", "sigs", "--repo", repo,
+                              "--pattern", "hosts_c2.txt.gz", "--clobber"], check=True)
+              with gzip.open("hosts_c2.txt.gz", "rt") as f:
+                  for l in f:
+                      if l.strip():
+                          c2.add(l.strip().lower())
+          except Exception as e:
+              print("no previous c2 list:", e)
+          if key:
+              try:
+                  req = urllib.request.Request("https://threatfox-api.abuse.ch/api/v1/",
+                                               data=json.dumps({"query": "get_iocs", "days": 7}).encode(),
+                                               headers={"Auth-Key": key, "Content-Type": "application/json"})
+                  j = json.load(urllib.request.urlopen(req, timeout=60))
+                  for e in j.get("data", []) or []:
+                      t = e.get("ioc_type")
+                      v = (e.get("ioc") or "").strip().lower()
+                      h = None
+                      if t == "domain":
+                          h = v
+                      elif t == "ip:port":
+                          h = v.split(":")[0]
+                      elif t == "url":
+                          h = urllib.parse.urlparse(v).hostname
+                      if h and not any(h == s or h.endswith("." + s) for s in SKIP):
+                          c2.add(h)
+              except Exception as e:
+                  print("threatfox failed:", e)
+          if c2:
+              keep = sorted(c2)[-120000:]
+              with gzip.open("hosts_c2.txt.gz", "wt") as o:
+                  o.write("\n".join(keep) + "\n")
+              print("c2 hosts:", len(keep))
+          # --- YARA rules: public Android rules + your own rules/custom.yar
+          rules = []
+          try:
+              req = urllib.request.Request("https://api.github.com/repos/Yara-Rules/rules/contents/mobile_malware",
+                                           headers={"Authorization": "Bearer " + os.environ.get("GH_TOKEN", ""),
+                                                    "User-Agent": "clamguard-feed"})
+              items = json.load(urllib.request.urlopen(req, timeout=60))
+              for it in items:
+                  n = it.get("name", "")
+                  if n.endswith((".yar", ".yara")) and it.get("download_url"):
+                      try:
+                          rules.append("// " + n + "\n" + urllib.request.urlopen(it["download_url"], timeout=60).read().decode("utf-8", "ignore"))
+                      except Exception as e:
+                          print("rule fetch failed", n, e)
+          except Exception as e:
+              print("public yara rules failed:", e)
+          for custom in ("rules/custom.yar", "rules/custom.yara"):
+              if os.path.exists(custom):
+                  rules.append("// " + custom + "\n" + open(custom, encoding="utf-8", errors="ignore").read())
+          if rules:
+              with gzip.open("rules.yar.gz", "wt") as o:
+                  o.write("\n".join(rules))
+              print("yara rule files:", len(rules))
           PY
           python feeds.py
       - name: Publish
@@ -134,7 +194,7 @@ jobs:
         run: |
           gh release view sigs --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create sigs --repo "$GITHUB_REPOSITORY" --title "Signatures" --notes "Auto-generated hash signatures and blocklists"
           files=""
-          for f in sig_main.txt.gz sig_daily.txt.gz sig_bazaar.txt.gz hosts_urlhaus.txt.gz hosts_phish.txt.gz; do
+          for f in sig_main.txt.gz sig_daily.txt.gz sig_bazaar.txt.gz hosts_urlhaus.txt.gz hosts_phish.txt.gz hosts_c2.txt.gz rules.yar.gz; do
             if [ -f "$f" ]; then files="$files $f"; fi
           done
           gh release upload sigs $files --repo "$GITHUB_REPOSITORY" --clobber
