@@ -91,12 +91,19 @@ jobs:
                   for h, n in items:
                       o.write(h + " " + n + "\n")
           print("bazaar hashes:", len(items))
-          SKIP = ("github.com", "githubusercontent.com", "google.com", "googleusercontent.com", "googleapis.com",
-                  "dropbox.com", "discord.com", "discordapp.com", "discordapp.net", "telegram.org", "t.me",
-                  "mega.nz", "1drv.ms", "live.com", "sharepoint.com", "amazonaws.com", "cloudfront.net",
-                  "azurewebsites.net", "web.app", "firebaseapp.com", "pages.dev", "workers.dev", "vercel.app",
-                  "netlify.app", "herokuapp.com", "blogspot.com", "wordpress.com", "mediafire.com", "apple.com",
-                  "microsoft.com", "cloudflare.com", "bit.ly", "tinyurl.com")
+          NEVER = ("github.com", "githubusercontent.com", "google.com", "googleusercontent.com", "googleapis.com",
+                   "dropbox.com", "discord.com", "discordapp.com", "discordapp.net", "telegram.org", "t.me", "1drv.ms",
+                   "live.com", "sharepoint.com", "apple.com", "microsoft.com", "cloudflare.com", "bit.ly", "tinyurl.com",
+                   "mega.nz", "mediafire.com", "amazonaws.com", "cloudfront.net", "bing.com", "yahoo.com",
+                   "facebook.com", "youtube.com", "amazon.com", "wikipedia.org")
+          APEX_ONLY = ("weebly.com", "wixsite.com", "blogspot.com", "webflow.io", "glitch.me", "github.io", "netlify.app",
+                       "pages.dev", "workers.dev", "web.app", "firebaseapp.com", "vercel.app", "herokuapp.com", "ngrok.io",
+                       "ngrok-free.app", "duckdns.org", "no-ip.org", "ddns.net", "000webhostapp.com", "000webhost.com",
+                       "onrender.com", "wordpress.com", "repl.co", "surge.sh", "carrd.co", "godaddysites.com", "square.site")
+          def skip(h):
+              if any(h == x or h.endswith("." + x) for x in NEVER):
+                  return True
+              return h in APEX_ONLY
           try:
               req = urllib.request.Request("https://urlhaus.abuse.ch/downloads/text_online/",
                                            headers={"Auth-Key": key})
@@ -107,7 +114,7 @@ jobs:
                   if not l or l.startswith("#"):
                       continue
                   h = urllib.parse.urlparse(l).hostname
-                  if h and not any(h == s or h.endswith("." + s) for s in SKIP):
+                  if h and not skip(h):
                       hosts.add(h.lower())
               with gzip.open("hosts_urlhaus.txt.gz", "wt") as o:
                   o.write("\n".join(sorted(hosts)) + "\n")
@@ -120,7 +127,7 @@ jobs:
               ph = set()
               for l in txt.splitlines():
                   h = urllib.parse.urlparse(l.strip()).hostname
-                  if h and not any(h == s or h.endswith("." + s) for s in SKIP):
+                  if h and not skip(h):
                       ph.add(h.lower())
               with gzip.open("hosts_phish.txt.gz", "wt") as o:
                   o.write("\n".join(sorted(ph)) + "\n")
@@ -154,7 +161,7 @@ jobs:
                           h = v.split(":")[0]
                       elif t == "url":
                           h = urllib.parse.urlparse(v).hostname
-                      if h and not any(h == s or h.endswith("." + s) for s in SKIP):
+                      if h and not skip(h):
                           c2.add(h)
               except Exception as e:
                   print("threatfox failed:", e)
@@ -188,13 +195,95 @@ jobs:
               print("yara rule files:", len(rules))
           PY
           python feeds.py
+      - name: Build web protection lists (no key needed)
+        run: |
+          cat > weblist.py <<'PY'
+          import gzip, io, re, urllib.request, urllib.parse, zipfile
+          NEVER = ("github.com", "githubusercontent.com", "google.com", "googleusercontent.com", "googleapis.com",
+                   "dropbox.com", "discord.com", "discordapp.com", "discordapp.net", "telegram.org", "t.me", "1drv.ms",
+                   "live.com", "sharepoint.com", "apple.com", "microsoft.com", "cloudflare.com", "bit.ly", "tinyurl.com",
+                   "mega.nz", "mediafire.com", "amazonaws.com", "cloudfront.net", "bing.com", "yahoo.com",
+                   "facebook.com", "youtube.com", "amazon.com", "wikipedia.org")
+          APEX_ONLY = ("weebly.com", "wixsite.com", "blogspot.com", "webflow.io", "glitch.me", "github.io", "netlify.app",
+                       "pages.dev", "workers.dev", "web.app", "firebaseapp.com", "vercel.app", "herokuapp.com", "ngrok.io",
+                       "ngrok-free.app", "duckdns.org", "no-ip.org", "ddns.net", "000webhostapp.com", "000webhost.com",
+                       "onrender.com", "wordpress.com", "repl.co", "surge.sh", "carrd.co", "godaddysites.com", "square.site")
+          SECOND = {"co", "com", "org", "net", "gov", "ac", "edu", "or", "ne"}
+          def skip(h):
+              if any(h == x or h.endswith("." + x) for x in NEVER):
+                  return True
+              return h in APEX_ONLY
+          def registrable(h):
+              p = h.split(".")
+              if len(p) <= 2:
+                  return h
+              if len(p[-1]) == 2 and p[-2] in SECOND:
+                  return ".".join(p[-3:])
+              return ".".join(p[-2:])
+          def fetch(u, t=180):
+              return urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "clamguard-feed"}), timeout=t).read()
+          # popular sites (kept out of the block list, and never flagged on suspicion in the app)
+          pop = set()
+          for url, name in (("https://tranco-list.eu/top-1m.csv.zip", None),
+                            ("http://s3-us-west-1.amazonaws.com/umbrella-static/top-1m.csv.zip", None)):
+              if pop:
+                  break
+              try:
+                  z = zipfile.ZipFile(io.BytesIO(fetch(url)))
+                  with z.open(z.namelist()[0]) as f:
+                      for i, l in enumerate(io.TextIOWrapper(f)):
+                          if i >= 30000:
+                              break
+                          parts = l.strip().split(",")
+                          if len(parts) == 2 and parts[1]:
+                              pop.add(registrable(parts[1].lower()))
+                  print("popular sites from", url, len(pop))
+              except Exception as e:
+                  print("popular list failed", url, e)
+          pop -= set(APEX_ONLY)
+          if pop:
+              with gzip.open("hosts_popular.txt.gz", "wt") as o:
+                  o.write("\n".join(sorted(pop)) + "\n")
+          SOURCES = [
+              "https://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-domains-ACTIVE.txt",
+              "https://raw.githubusercontent.com/durablenapkin/scamblocklist/master/hosts.txt",
+              "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/Alternate%20versions%20Anti-Malware%20List/AntiMalwareHosts.txt",
+          ]
+          ok = re.compile(r"^[a-z0-9._-]+$")
+          hosts = set()
+          for u in SOURCES:
+              try:
+                  data = fetch(u).decode("utf-8", "ignore")
+                  n = 0
+                  for l in data.splitlines():
+                      l = l.strip().lstrip("\ufeff")
+                      if not l or l[0] in "#!":
+                          continue
+                      h = l.split()[-1].lower()
+                      if h in ("localhost", "0.0.0.0", "127.0.0.1") or "/" in h or "." not in h or not ok.match(h):
+                          continue
+                      if skip(h):
+                          continue
+                      if registrable(h) in pop and not any(h == x or h.endswith("." + x) for x in APEX_ONLY):
+                          continue
+                      hosts.add(h)
+                      n += 1
+                  print(u.rsplit("/", 1)[-1], n)
+              except Exception as e:
+                  print("web list failed", u, e)
+          if hosts:
+              with gzip.open("hosts_web.txt.gz", "wt") as o:
+                  o.write("\n".join(sorted(hosts)) + "\n")
+              print("web protection hosts:", len(hosts))
+          PY
+          python weblist.py
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view sigs --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create sigs --repo "$GITHUB_REPOSITORY" --title "Signatures" --notes "Auto-generated hash signatures and blocklists"
           files=""
-          for f in sig_main.txt.gz sig_daily.txt.gz sig_bazaar.txt.gz hosts_urlhaus.txt.gz hosts_phish.txt.gz hosts_c2.txt.gz rules.yar.gz; do
+          for f in sig_main.txt.gz sig_daily.txt.gz sig_bazaar.txt.gz hosts_urlhaus.txt.gz hosts_phish.txt.gz hosts_c2.txt.gz rules.yar.gz hosts_web.txt.gz hosts_popular.txt.gz; do
             if [ -f "$f" ]; then files="$files $f"; fi
           done
           gh release upload sigs $files --repo "$GITHUB_REPOSITORY" --clobber
