@@ -195,6 +195,52 @@ jobs:
               print("yara rule files:", len(rules))
           PY
           python feeds.py
+      - name: Import PRX-SD threat data (no key needed)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/openprx/prx-sd-signatures.git prxsig || true
+          if [ -d prxsig ]; then (cd prxsig && git sparse-checkout set yara/builtin yara/gcti yara/eset ioc) || true; fi
+          cat > prx.py <<'PY'
+          import glob, gzip, os, re
+          base = "prxsig"
+          if not os.path.isdir(base):
+              print("PRX-SD data not available, skipping")
+              raise SystemExit(0)
+          # YARA rules: only the permissively licensed sets (MIT / Apache-2.0 / BSD)
+          parts = []
+          for d in ("builtin", "gcti", "eset"):
+              for f in sorted(glob.glob(base + "/yara/" + d + "/**/*.yar*", recursive=True)):
+                  try:
+                      parts.append("// PRX-SD signatures (" + d + "): " + os.path.basename(f) + "\n" +
+                                   open(f, encoding="utf-8", errors="ignore").read())
+                  except Exception as e:
+                      print("skip", f, e)
+          if parts:
+              old = ""
+              if os.path.exists("rules.yar.gz"):
+                  with gzip.open("rules.yar.gz", "rt", encoding="utf-8", errors="ignore") as g:
+                      old = g.read()
+              with gzip.open("rules.yar.gz", "wt") as o:
+                  o.write(old + "\n" + "\n".join(parts))
+              print("PRX-SD yara files:", len(parts))
+          # IP blocklist -> known-bad address list used for apps (exact IPv4 only)
+          ips = set()
+          p = base + "/ioc/ip-blocklist.txt"
+          if os.path.exists(p):
+              for l in open(p, errors="ignore"):
+                  l = l.strip()
+                  if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", l):
+                      ips.add(l)
+          if ips:
+              c2 = set()
+              if os.path.exists("hosts_c2.txt.gz"):
+                  with gzip.open("hosts_c2.txt.gz", "rt") as g:
+                      c2 = {x.strip() for x in g if x.strip()}
+              c2 |= ips
+              with gzip.open("hosts_c2.txt.gz", "wt") as o:
+                  o.write("\n".join(sorted(c2)) + "\n")
+              print("known-bad address list now", len(c2))
+          PY
+          python prx.py
       - name: Build web protection lists (no key needed)
         run: |
           cat > weblist.py <<'PY'
@@ -271,6 +317,19 @@ jobs:
                   print(u.rsplit("/", 1)[-1], n)
               except Exception as e:
                   print("web list failed", u, e)
+          import os
+          prx = "prxsig/ioc/url-blocklist.txt"
+          if os.path.exists(prx):
+              n = 0
+              for l in open(prx, errors="ignore"):
+                  h = (urllib.parse.urlparse(l.strip()).hostname or "").lower()
+                  if not h or "." not in h or not ok.match(h) or skip(h):
+                      continue
+                  if registrable(h) in pop and not any(h == x or h.endswith("." + x) for x in APEX_ONLY):
+                      continue
+                  hosts.add(h)
+                  n += 1
+              print("PRX-SD url-blocklist hosts", n)
           if hosts:
               with gzip.open("hosts_web.txt.gz", "wt") as o:
                   o.write("\n".join(sorted(hosts)) + "\n")
