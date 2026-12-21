@@ -8,8 +8,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip project
-        run: unzip -o project.zip -d .
+      - name: Unzip Northstar Android project
+        run: unzip -o Northstar-Security-Android-project.zip -d .
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -17,8 +17,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-      - run: gradle assembleDebug --no-daemon
+      - name: Build debug APK
+        run: gradle -p ns_android assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: ClamGuard-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: Northstar-Security-APK
+          path: ns_android/app/build/outputs/apk/debug/*.apk
